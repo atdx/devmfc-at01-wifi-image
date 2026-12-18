@@ -1,0 +1,12 @@
+# Preserve all files byte-exact by default (driver source, vendor ini, binaries)
+* -text
+
+# Text files maintained with LF endings
+*.sh text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+
+# Binary artifacts
+*.ko binary
+*.bin binary
+*.xz binary

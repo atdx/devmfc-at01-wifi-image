@@ -1,0 +1,83 @@
+name: Build devmfc Debian Trixie AT01 WiFi image
+
+on:
+  workflow_dispatch:
+    inputs:
+      devmfc_tag:
+        description: "Tag release devmfc/debian-on-amlogic"
+        required: true
+        default: "v6.18.64"
+        type: string
+      create_release:
+        description: "Buat / update GitHub Release di repo ini"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xz-utils e2fsprogs util-linux fdisk qemu-user-static \
+            jq curl kmod ca-certificates
+
+      - name: Build image
+        id: build
+        env:
+          DEVMFC_TAG: ${{ inputs.devmfc_tag }}
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo -E bash scripts/build-image.sh "$DEVMFC_TAG" "$PWD/work" "$PWD/out"
+          cat out/build.env >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.IMAGE_NAME }}
+          path: |
+            out/${{ steps.build.outputs.IMAGE_NAME }}
+            out/${{ steps.build.outputs.IMAGE_NAME }}.sha256
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: image-${{ inputs.devmfc_tag }}-at01
+          DEVMFC_TAG: ${{ inputs.devmfc_tag }}
+          KREL: ${{ steps.build.outputs.KREL }}
+          IMAGE_NAME: ${{ steps.build.outputs.IMAGE_NAME }}
+          SHA256: ${{ steps.build.outputs.SHA256 }}
+          SOURCE_IMAGE: ${{ steps.build.outputs.SOURCE_IMAGE }}
+          SIZE_BYTES: ${{ steps.build.outputs.SIZE_BYTES }}
+        run: |
+          {
+            echo "Image devmfc Debian Trixie + WiFi Unisoc UWE5621 untuk Advan AT01 / Akari AX810."
+            echo
+            echo "- Basis: official devmfc release $DEVMFC_TAG ($SOURCE_IMAGE)"
+            echo "- Kernel: $KREL"
+            echo "- Ditambahkan ke rootfs: driver uwe5621_bsp_sdio.ko + sprdwl_ng.ko, firmware unisoc/wcnmodem.bin, wifi_56630001_3ant.ini, /etc/modules-load.d/wifi-uwe5621.conf"
+            echo "- Tanpa auto-connect WiFi. Setelah boot, login root lalu jalankan /root/wifi-connect.sh untuk konek manual."
+            echo "- Partisi boot tidak diubah dari image resmi devmfc."
+            echo "- SHA256: $SHA256"
+            echo "- Ukuran: $SIZE_BYTES bytes"
+          } > release-notes.md
+          TITLE="devmfc Debian Trixie $DEVMFC_TAG - Advan AT01 WiFi image"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "out/$IMAGE_NAME" "out/$IMAGE_NAME.sha256" --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "out/$IMAGE_NAME" "out/$IMAGE_NAME.sha256" --title "$TITLE" --notes-file release-notes.md -R "$GITHUB_REPOSITORY"
+          fi
