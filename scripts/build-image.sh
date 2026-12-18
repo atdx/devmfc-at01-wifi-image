@@ -107,6 +107,22 @@ echo "$IR_DEB_SHA256  $IR_DEB" | sha256sum -c - >/dev/null || {
     exit 1
 }
 
+# Paket arm64 untuk BlueALSA (A2DP) + usbutils (lsusb), diambil dari Debian Trixie.
+AUDIO_USB_DEB_DIR="$REPO_ROOT/files/extra-debs/at01-audio-usb"
+if [ ! -f "$AUDIO_USB_DEB_DIR/SHA256SUMS" ]; then
+    echo "ERROR: manifest paket audio/USB tidak ditemukan: $AUDIO_USB_DEB_DIR/SHA256SUMS" >&2
+    exit 1
+fi
+if [ "$(find "$AUDIO_USB_DEB_DIR" -maxdepth 1 -name '*.deb' | wc -l)" -eq 0 ]; then
+    echo "ERROR: paket .deb audio/USB tidak ditemukan di $AUDIO_USB_DEB_DIR" >&2
+    exit 1
+fi
+(cd "$AUDIO_USB_DEB_DIR" && sha256sum -c SHA256SUMS >/dev/null) || {
+    echo "ERROR: checksum paket audio/USB tidak cocok" >&2
+    exit 1
+}
+echo "[*] Paket audio/USB OK: $(find "$AUDIO_USB_DEB_DIR" -maxdepth 1 -name '*.deb' | wc -l) deb"
+
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/rootfs" "$OUT_DIR"
 IMG_XZ="$WORK_DIR/$IMG_ASSET"
@@ -246,6 +262,53 @@ ConditionPathExists=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
 EOF
 chmod 644 "$ROOTFS_DIR/etc/systemd/system/wpa_supplicant@wlan0.service.d/10-require-config.conf"
 
+# --- Injeksi konfigurasi sistem lanjutan (zram, regdom, wait-online, audio/USB) ---
+echo "[*] Injecting zram tmpfiles, cfg80211 regdom, wait-online, network, audio/USB packages..."
+install -d -m 755 "$ROOTFS_DIR/etc/tmpfiles.d"
+install -m 644 "$REPO_ROOT/files/etc/tmpfiles.d/zram-config-log.conf" "$ROOTFS_DIR/etc/tmpfiles.d/zram-config-log.conf"
+# /etc/ztab: hanya swap zram (entri log /var/log dinonaktifkan agar journald tidak dihentikan)
+install -d -m 755 "$ROOTFS_DIR/etc"
+install -m 644 "$REPO_ROOT/files/etc/ztab" "$ROOTFS_DIR/etc/ztab"
+
+install -d -m 755 "$ROOTFS_DIR/etc/modprobe.d"
+install -m 644 "$REPO_ROOT/files/etc/modprobe.d/cfg80211.conf" "$ROOTFS_DIR/etc/modprobe.d/cfg80211.conf"
+
+# wait-online: ganti override qubian 20s dengan drop-in 5s sendiri.
+# Qu Bian membuat symlink /etc/systemd/system/systemd-networkd-wait-online.service.d -> /usr/lib/qubian/...
+rm -f "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d"
+install -d -m 755 "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d"
+install -m 644 "$REPO_ROOT/files/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf" \
+    "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf"
+
+# wlan0 tidak dijadikan syarat network-online.target (tanpa kredensial WiFi).
+install -d -m 755 "$ROOTFS_DIR/etc/systemd/network/20-wlan0.network.d"
+install -m 644 "$REPO_ROOT/files/etc/systemd/network/20-wlan0.network.d/10-required-for-online.conf" \
+    "$ROOTFS_DIR/etc/systemd/network/20-wlan0.network.d/10-required-for-online.conf"
+
+# Paket BlueALSA (A2DP) + libasound2-plugin-bluez + usbutils diekstrak ke rootfs.
+for deb in "$AUDIO_USB_DEB_DIR"/*.deb; do
+    dpkg-deb -x "$deb" "$ROOTFS_DIR"
+done
+# bluealsa.service/bluealsa-aplay.service di-enable via bluetooth.target.wants.
+install -d -m 755 "$ROOTFS_DIR/etc/systemd/system/bluetooth.target.wants"
+ln -sfn /usr/lib/systemd/system/bluealsa.service \
+    "$ROOTFS_DIR/etc/systemd/system/bluetooth.target.wants/bluealsa.service"
+ln -sfn /usr/lib/systemd/system/bluealsa-aplay.service \
+    "$ROOTFS_DIR/etc/systemd/system/bluetooth.target.wants/bluealsa-aplay.service"
+
+# Regulatory DB: paket wireless-regdb Debian memasang sig Debian yang tidak dikenali key
+# dalam kernel devmfc; pakai database upstream yang ditandatangani key kernel.
+ALTERNATIVES_DB="$ROOTFS_DIR/etc/alternatives/regulatory.db"
+ALTERNATIVES_P7S="$ROOTFS_DIR/etc/alternatives/regulatory.db.p7s"
+if [ -f "$ROOTFS_DIR/lib/firmware/regulatory.db-upstream" ] && [ -f "$ROOTFS_DIR/lib/firmware/regulatory.db.p7s-upstream" ]; then
+    ln -sfn /lib/firmware/regulatory.db-upstream "$ALTERNATIVES_DB"
+    ln -sfn /lib/firmware/regulatory.db.p7s-upstream "$ALTERNATIVES_P7S"
+    echo "    /etc/alternatives/regulatory.db -> /lib/firmware/regulatory.db-upstream"
+else
+    echo "ERROR: firmware regulatory.db-upstream / p7s-upstream tidak ditemukan" >&2
+    exit 1
+fi
+
 install -d -m 755 "$MODDIR/updates"
 install -m 644 "$MOD_SRC_DIR/uwe5621_bsp_sdio.ko" "$MODDIR/updates/uwe5621_bsp_sdio.ko"
 install -m 644 "$MOD_SRC_DIR/sprdwl_ng.ko" "$MODDIR/updates/sprdwl_ng.ko"
@@ -355,6 +418,115 @@ grep -q 'at01-remote.toml' "$ROOTFS_DIR/etc/rc_maps.cfg" || {
     echo "ERROR: /etc/rc_maps.cfg tidak memuat entri at01-remote.toml" >&2
     exit 1
 }
+
+echo "[*] Verifying advanced config (zram, regdom, wait-online, audio/USB)..."
+[ -f "$ROOTFS_DIR/etc/tmpfiles.d/zram-config-log.conf" ] || {
+    echo "ERROR: tmpfiles.d/zram-config-log.conf tidak ada" >&2
+    exit 1
+}
+grep -q '^d /usr/local/share/zram-config/log 0755 root root -$' "$ROOTFS_DIR/etc/tmpfiles.d/zram-config-log.conf" || {
+    echo "ERROR: isi tmpfiles.d/zram-config-log.conf tidak sesuai" >&2
+    exit 1
+}
+grep -q '^swap[[:space:]]' "$ROOTFS_DIR/etc/ztab" || {
+    echo "ERROR: /etc/ztab tidak memuat entri swap" >&2
+    exit 1
+}
+if grep -q '^log[[:space:]]' "$ROOTFS_DIR/etc/ztab"; then
+    echo "ERROR: /etc/ztab masih mengaktifkan entri log /var/log" >&2
+    exit 1
+fi
+grep -qx 'options cfg80211 ieee80211_regdom=ID' "$ROOTFS_DIR/etc/modprobe.d/cfg80211.conf" || {
+    echo "ERROR: /etc/modprobe.d/cfg80211.conf tidak sesuai" >&2
+    exit 1
+}
+[ -f "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf" ] || {
+    echo "ERROR: drop-in wait-online 10-at01.conf tidak ada" >&2
+    exit 1
+}
+grep -q 'timeout=5' "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf" || {
+    echo "ERROR: drop-in wait-online tidak memakai timeout=5" >&2
+    exit 1
+}
+[ ! -L "$ROOTFS_DIR/etc/systemd/system/systemd-networkd-wait-online.service.d" ] || {
+    echo "ERROR: direktori drop-in wait-online masih berupa symlink ke qubian" >&2
+    exit 1
+}
+grep -qx 'RequiredForOnline=no' "$ROOTFS_DIR/etc/systemd/network/20-wlan0.network.d/10-required-for-online.conf" || {
+    echo "ERROR: drop-in wlan0 RequiredForOnline=no tidak ada" >&2
+    exit 1
+}
+[ -x "$ROOTFS_DIR/usr/bin/bluealsa" ] || {
+    echo "ERROR: /usr/bin/bluealsa tidak terpasang" >&2
+    exit 1
+}
+[ -x "$ROOTFS_DIR/usr/bin/bluealsa-aplay" ] || {
+    echo "ERROR: /usr/bin/bluealsa-aplay tidak terpasang" >&2
+    exit 1
+}
+[ -x "$ROOTFS_DIR/usr/bin/lsusb" ] || {
+    echo "ERROR: /usr/bin/lsusb tidak terpasang" >&2
+    exit 1
+}
+[ -f "$ROOTFS_DIR/usr/lib/systemd/system/bluealsa.service" ] || {
+    echo "ERROR: unit bluealsa.service tidak ada" >&2
+    exit 1
+}
+[ -L "$ROOTFS_DIR/etc/systemd/system/bluetooth.target.wants/bluealsa.service" ] || {
+    echo "ERROR: symlink enable bluealsa.service tidak ada" >&2
+    exit 1
+}
+[ -L "$ROOTFS_DIR/etc/systemd/system/bluetooth.target.wants/bluealsa-aplay.service" ] || {
+    echo "ERROR: symlink enable bluealsa-aplay.service tidak ada" >&2
+    exit 1
+}
+[ -e "$ROOTFS_DIR/usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_bluealsa.so" ] || {
+    echo "ERROR: plugin ALSA bluealsa tidak terpasang" >&2
+    exit 1
+}
+readlink "$ALTERNATIVES_DB" | grep -q 'regulatory.db-upstream' || {
+    echo "ERROR: alternatives regulatory.db tidak menunjuk upstream" >&2
+    exit 1
+}
+readlink "$ALTERNATIVES_P7S" | grep -q 'regulatory.db.p7s-upstream' || {
+    echo "ERROR: alternatives regulatory.db.p7s tidak menunjuk upstream" >&2
+    exit 1
+}
+
+# --- Cleanup image (selesai injeksi, sebelum unmount) ---
+echo "[*] Cleaning apt caches and disabling unattended upgrades..."
+rm -f "$ROOTFS_DIR"/var/cache/apt/archives/*.deb
+find "$ROOTFS_DIR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 ! -name partial -exec rm -rf {} + 2>/dev/null || true
+rm -f "$ROOTFS_DIR/etc/systemd/system/timers.target.wants/apt-daily.timer" \
+      "$ROOTFS_DIR/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" \
+      "$ROOTFS_DIR/etc/systemd/system/multi-user.target.wants/unattended-upgrades.service"
+cat > "$ROOTFS_DIR/etc/apt/apt.conf.d/20auto-upgrades" <<'EOF'
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";
+EOF
+chmod 644 "$ROOTFS_DIR/etc/apt/apt.conf.d/20auto-upgrades"
+# Timezone Asia/Jakarta (WIB)
+ln -sfn /usr/share/zoneinfo/Asia/Jakarta "$ROOTFS_DIR/etc/localtime"
+printf 'Asia/Jakarta\n' > "$ROOTFS_DIR/etc/timezone"
+chmod 644 "$ROOTFS_DIR/etc/timezone"
+
+grep -qx 'APT::Periodic::Unattended-Upgrade "0";' "$ROOTFS_DIR/etc/apt/apt.conf.d/20auto-upgrades" || {
+    echo "ERROR: 20auto-upgrades tidak menonaktifkan unattended-upgrade" >&2
+    exit 1
+}
+[ ! -e "$ROOTFS_DIR/etc/systemd/system/timers.target.wants/apt-daily.timer" ] || {
+    echo "ERROR: apt-daily.timer masih enabled" >&2
+    exit 1
+}
+[ ! -e "$ROOTFS_DIR/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer" ] || {
+    echo "ERROR: apt-daily-upgrade.timer masih enabled" >&2
+    exit 1
+}
+[ "$(readlink "$ROOTFS_DIR/etc/localtime")" = "/usr/share/zoneinfo/Asia/Jakarta" ] || {
+    echo "ERROR: /etc/localtime bukan Asia/Jakarta" >&2
+    exit 1
+}
+echo "    apt: cache .deb=$(find "$ROOTFS_DIR/var/cache/apt/archives" -name '*.deb' | wc -l), lists=$(find "$ROOTFS_DIR/var/lib/apt/lists" -type f | wc -l), tz=$(cat "$ROOTFS_DIR/etc/timezone")"
 
 echo "[*] modules-load.d:"
 sed 's/^/    /' "$ROOTFS_DIR/etc/modules-load.d/wifi-uwe5621.conf"

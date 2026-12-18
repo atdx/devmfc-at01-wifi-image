@@ -1,8 +1,9 @@
 ﻿# devmfc AT01 WiFi + IR + Bluetooth image builder
 
 Workflow GitHub Actions untuk membuat image **devmfc Debian Trixie minimal** yang sudah
-mendukung **WiFi Unisoc UWE5621**, **IR remote**, dan **Bluetooth Unisoc UWE5621** di
-**Advan AT01 / Akari AX810**.
+mendukung **WiFi Unisoc UWE5621**, **IR remote**, **Bluetooth Unisoc UWE5621**, **audio
+Bluetooth A2DP / USB**, **zram swap**, **regulatory domain Indonesia**, dan **cleanup
+image** di **Advan AT01 / Akari AX810**.
 
 Image diambil dari rilis resmi [devmfc/debian-on-amlogic](https://github.com/devmfc/debian-on-amlogic)
 lalu di-remaster di runner GitHub Actions: partisi rootfs ext4 diinjeksi firmware/driver/unit,
@@ -60,6 +61,66 @@ partisi boot FAT diberi DTB kustom IR + konfigurasi box AT01.
 - Backup file boot asli ditaruh di partisi boot: `boot.config.bak-at01` dan
   `box-config/box-s905x4_generic.config.bak-at01`.
 
+### zram swap
+
+- `/etc/ztab` hanya mengaktifkan swap zram (`lzo-rle`, mem_limit 250M, disk_size 750M,
+  prioritas 10, swappiness 150). Entri `log` (overlay `/var/log`) dinonaktifkan karena
+  menghentikan journald sementara dan tidak diperlukan.
+- `/etc/tmpfiles.d/zram-config-log.conf` membuat `/usr/local/share/zram-config/log`
+  agar `zram-config.service` tidak gagal menulis log.
+- Override qubian `if_rootfs_on_sdcard` dipertahankan; rootfs box memang di SD card.
+- Verifikasi: `systemctl status zram-config`, `swapon --show`, `zramctl`.
+
+### Regulatory domain WiFi
+
+- `/etc/modprobe.d/cfg80211.conf`: `options cfg80211 ieee80211_regdom=ID`.
+- `/etc/alternatives/regulatory.db` dan `.p7s` diarahkan ke database **upstream**
+  (`wireless-regdb` versi Debian ditandatangani key yang tidak dikenali kernel devmfc:
+  `cfg80211: loaded regulatory.db is malformed or signature is missing/invalid`).
+- Verifikasi: `iw reg get` -> `country ID`; `dmesg | grep -i regulatory`.
+- Tidak mengubah `wpa_supplicant`/`wlan0`; koneksi WiFi yang sedang jalan tidak diputus.
+
+### Timeout `systemd-networkd-wait-online`
+
+- Drop-in `/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf`
+  mengganti override qubian (`--any --timeout=20`) menjadi `--any --timeout=5`.
+- Drop-in `/etc/systemd/network/20-wlan0.network.d/10-required-for-online.conf`:
+  `RequiredForOnline=no`, jadi `wlan0` tanpa kredensial tidak dianggap syarat online.
+
+### Audio Bluetooth A2DP + USB
+
+- **Audio HDMI/analog SC2 (S905X4) belum didukung** mainline 6.18; tidak ada driver audio
+  SC2 di kernel/DTB devmfc. Karena itu audio dialihkan ke perangkat USB dan Bluetooth A2DP.
+- Paket Debian Trixie arm64 di `files/extra-debs/at01-audio-usb/` (22 deb, checksum
+  `SHA256SUMS`): `bluez-alsa-utils`, `libasound2-plugin-bluez`, `usbutils`, dan dependensi.
+- Unit `bluealsa.service` + `bluealsa-aplay.service` di-enable lewat `bluetooth.target.wants`.
+- Audio USB memakai modul kernel `snd-usb-audio` yang sudah ada (autoload via udev).
+- Verifikasi: `systemctl status bluealsa`, `bluealsa-cli list-pcms`, pairing Bluetooth lalu
+  `bluealsa-aplay --profile-a2dp <MAC>` atau `aplay -D bluealsa:DEV=<MAC>,PROFILE=a2dp file.wav`.
+
+### Thermal / CPUFreq
+
+- DTB kustom menghapus node `cooling-maps/cpufreq-cooling_map` di `cpu-thermal` yang
+  menyebabkan dmesg error `could not get #cooling-cells for /cpus/cpu@0`.
+- Trip `cpu-passive`/`cpu-hot`/`cpu-critical` dan `cooling_device0` (GPU devfreq) tetap ada.
+- CPUFreq tidak diaktifkan: kernel 6.18 belum punya driver clock CPU SC2; tidak ada OPP
+  palsu yang ditambahkan ke node CPU.
+
+### USB host
+
+- Paket `usbutils` menyediakan `lsusb`, `usb-devices`, `usbhid-dump`, `usbreset`.
+- Root hub xHCI USB2 (480M) dan USB3 (5000M) sudah aktif; driver `USB_XHCI_HCD`,
+  `USB_STORAGE`, `USB_UAS`, `USB_HID` built-in.
+
+### Cleanup image
+
+- Cache `.deb` (`/var/cache/apt/archives`) dan lists apt (`/var/lib/apt/lists`) dihapus;
+  jalankan `apt-get update` dulu bila ingin memasang paket baru.
+- `apt-daily.timer`, `apt-daily-upgrade.timer`, `unattended-upgrades.service` dinonaktifkan
+  dan `/etc/apt/apt.conf.d/20auto-upgrades` diset `"0"` untuk Update-Package-Lists dan
+  Unattended-Upgrade.
+- Timezone `Asia/Jakarta` (WIB).
+
 ## Cara build
 
 1. Buka tab **Actions** repo ini.
@@ -102,11 +163,17 @@ vermagic modul atau DTB kustom untuk kernel tersebut tidak cocok/tidak ditemukan
 | `files/lib/firmware/unisoc/` | `wcnmodem.bin`, `bt_configure_pskey.ini` (patch Park bit), `bt_configure_rf.ini` |
 | `files/vendor/etc/wifi_56630001_3ant.ini` | Kalibrasi RF WiFi |
 | `files/etc/modules-load.d/` | `wifi-uwe5621.conf`, `bt-sprdbt.conf` |
+| `files/etc/ztab` | Konfigurasi zram (hanya swap; entri log dinonaktifkan) |
+| `files/etc/tmpfiles.d/zram-config-log.conf` | Membuat direktori log zram saat boot |
+| `files/etc/modprobe.d/cfg80211.conf` | `ieee80211_regdom=ID` |
+| `files/etc/systemd/system/systemd-networkd-wait-online.service.d/10-at01.conf` | Drop-in wait-online (`--any --timeout=5`) |
+| `files/etc/systemd/network/20-wlan0.network.d/10-required-for-online.conf` | `RequiredForOnline=no` untuk `wlan0` |
 | `files/etc/systemd/system/btattach-at01.service` | Unit attach Bluetooth (`btattach`) |
 | `files/etc/rc_keymaps/at01-remote.toml` | Keymap IR remote B043 + LM-B02 |
 | `files/extra-debs/ir-keytable_1.30.1-1_arm64.deb` | Paket `ir-keytable` Debian Trixie (arm64) |
+| `files/extra-debs/at01-audio-usb/` | 22 paket Debian Trixie arm64: `bluez-alsa-utils`, `libasound2-plugin-bluez`, `usbutils` + dependensi, dengan `SHA256SUMS` |
 | `files/boot/box-config/box-at01.config` | Konfigurasi box AT01 untuk bootloader devmfc |
-| `files/boot/dtb-6.18.64-meson64/amlogic/...-at01-ir.dtb` | DTB kustom dengan node IR |
+| `files/boot/dtb-6.18.64-meson64/amlogic/...-at01-ir.dtb` | DTB kustom: node IR, tanpa cooling-map cpufreq yang rusak |
 | `prebuilt/6.18.64-meson64/` | Modul siap pakai untuk kernel `6.18.64-meson64` |
 | `src/uwe5631-aml/` | Source driver WiFi + BSP vendor (referensi; GPLv2) |
 | `src/uwe5622-bt/` | Source `sprdbt_tty` (adaptasi armbian/uwe5622, patch pencarian firmware `unisoc/`, GPL-2.0) |
@@ -182,6 +249,37 @@ Nama controller mengikuti hostname (`tvbox` secara default). Jika ingin mengubah
 bluetoothctl system-alias "AT01"
 ```
 
+## Memakai audio (Bluetooth A2DP & USB)
+
+Audio HDMI/analog SC2 (S905X4) belum didukung mainline 6.18. Gunakan speaker/headset
+Bluetooth A2DP atau USB sound card/headset.
+
+Bluetooth A2DP (BlueALSA):
+
+```bash
+systemctl status bluealsa bluealsa-aplay
+bluetoothctl devices                          # catat MAC speaker/headset
+bluealsa-cli list-pcms                        # daftar PCM Bluetooth
+bluealsa-aplay --profile-a2dp XX:XX:XX:XX:XX:XX   # streaming ke perangkat A2DP
+# atau lewat ALSA langsung:
+aplay -D bluealsa:DEV=XX:XX:XX:XX:XX:XX,PROFILE=a2dp /path/file.wav
+```
+
+Audio USB: colok USB sound card/headset, lalu cek:
+
+```bash
+dmesg | grep -i usb | tail
+aplay -l
+speaker-test -D plughw:1,0 -t sine -f 440 -l 1
+```
+
+## Memakai USB host
+
+```bash
+lsusb
+lsusb -t
+```
+
 ## Catatan
 
 - Modul WiFi dan Bluetooth dimuat otomatis saat boot lewat `systemd-modules-load`;
@@ -191,6 +289,11 @@ bluetoothctl system-alias "AT01"
 - Jika setelah konek WiFi sekali Anda ingin boot berikutnya tidak otomatis mencoba WiFi,
   hapus `/root/wpa_supplicant.conf` atau matikan `wpa_supplicant@wlan0.service`.
 - Pairing Bluetooth disimpan BlueZ di `/var/lib/bluetooth` pada rootfs.
+- `apt` di image sudah dibersihkan (cache dan lists kosong) serta auto-upgrade dimatikan;
+  jalankan `apt-get update` sebelum memasang paket baru via `apt`.
+- Audio HDMI/analog SC2 belum didukung; audio tersedia lewat USB dan Bluetooth A2DP.
+- CPUFreq belum aktif (kernel 6.18 belum punya driver clock CPU SC2); thermal trip
+  critical/hot dan GPU devfreq cooling tetap berjalan.
 - Rollback IR (kembali ke DTB generik `s905x4_generic`, IR nonaktif; WiFi & Bluetooth di
   rootfs tetap jalan):
 
