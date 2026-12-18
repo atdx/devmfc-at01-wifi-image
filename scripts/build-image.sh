@@ -163,6 +163,15 @@ install -m 644 "$REPO_ROOT/files/vendor/etc/wifi_56630001_3ant.ini" "$ROOTFS_DIR
 install -d -m 755 "$ROOTFS_DIR/etc/modules-load.d"
 install -m 644 "$REPO_ROOT/files/etc/modules-load.d/wifi-uwe5621.conf" "$ROOTFS_DIR/etc/modules-load.d/wifi-uwe5621.conf"
 
+# Jangan start wpa_supplicant@wlan0 sebelum ada profil WiFi, supaya fresh boot
+# tidak menghasilkan unit failed/degraded (dan tetap tanpa auto-connect).
+install -d -m 755 "$ROOTFS_DIR/etc/systemd/system/wpa_supplicant@wlan0.service.d"
+cat > "$ROOTFS_DIR/etc/systemd/system/wpa_supplicant@wlan0.service.d/10-require-config.conf" <<'EOF'
+[Unit]
+ConditionPathExists=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+EOF
+chmod 644 "$ROOTFS_DIR/etc/systemd/system/wpa_supplicant@wlan0.service.d/10-require-config.conf"
+
 install -d -m 755 "$MODDIR/updates"
 install -m 644 "$MOD_SRC_DIR/uwe5621_bsp_sdio.ko" "$MODDIR/updates/uwe5621_bsp_sdio.ko"
 install -m 644 "$MOD_SRC_DIR/sprdwl_ng.ko" "$MODDIR/updates/sprdwl_ng.ko"

@@ -84,6 +84,10 @@ dmesg | grep -i 'WCN:' | tail
 
 - Modul WiFi dimuat otomatis saat boot lewat `systemd-modules-load`; ini tidak menunggu
   koneksi WiFi sehingga tidak memperlambat boot.
+- `wpa_supplicant@wlan0.service` diberi drop-in `ConditionPathExists` pada
+  `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf`, jadi saat belum ada profil WiFi unit
+  ini di-skip (systemd tetap `running`, bukan `degraded`). Setelah `wifi-connect.sh`
+  menyimpan profil, boot berikutnya bisa auto-connect.
 - Jika setelah konek sekali Anda ingin boot berikutnya tidak otomatis mencoba WiFi,
   hapus `/root/wpa_supplicant.conf` atau matikan `wpa_supplicant@wlan0.service`.
 - Warning `netdevice: wlan0: Incorrect netdev->dev_addr` di dmesg bersifat non-fatal.
