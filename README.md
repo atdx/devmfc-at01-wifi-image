@@ -1,4 +1,4 @@
-# devmfc AT01 WiFi image builder
+﻿# devmfc AT01 WiFi image builder
 
 Workflow GitHub Actions untuk membuat image **devmfc Debian Trixie minimal** yang sudah
 mendukung WiFi **Unisoc UWE5621** di **Advan AT01 / Akari AX810**.
@@ -22,7 +22,7 @@ lalu di-remaster (partisi rootfs ext4 dimodifikasi) di runner GitHub Actions:
 3. Isi:
    - `devmfc_tag`: default `v6.18.64`
    - `create_release`: `true` untuk membuat/meng-update GitHub Release
-4. Tunggu ±5-10 menit. Hasil:
+4. Tunggu Â±5-10 menit. Hasil:
    - **GitHub Release** tag `image-<devmfc_tag>-at01`, berisi:
      - `Devmfc_Debian-Trixie_<kver>-meson64_Minimal-<tanggal>_AT01-WiFi.img.xz`
      - `.img.xz.sha256`
@@ -35,7 +35,7 @@ Workflow butuh izin menulis release. Jika gagal saat membuat release, buka
 ### Mendukung kernel lebih baru
 
 Modul `.ko` terikat versi kernel (`vermagic`). Repo ini menyertakan modul prebuilt untuk
-`6.18.64-meson64` di `prebuilt/6.18.64/`. Jika kelak ingin build untuk tag devmfc yang kernelnya
+`6.18.64-meson64` di `prebuilt/6.18.64-meson64/`. Jika kelak ingin build untuk tag devmfc yang kernelnya
 lebih baru, tambahkan modul hasil build kernel tersebut ke `prebuilt/<versi-kernel>/`
 (misal `prebuilt/6.19.1-meson64/`), push, lalu jalankan workflow dengan `devmfc_tag` yang sesuai.
 Script akan menolak build jika vermagic modul tidak cocok.
@@ -47,7 +47,7 @@ Script akan menolak build jika vermagic modul tidak cocok.
 | `.github/workflows/build-image.yml` | Workflow manual (`workflow_dispatch`) |
 | `scripts/build-image.sh` | Script unduh + decompress + inject ke rootfs + `depmod` (qemu) + recompress |
 | `files/` | Firmware, `wifi_56630001_3ant.ini`, `wifi-uwe5621.conf` |
-| `prebuilt/6.18.64/` | Modul siap pakai untuk kernel `6.18.64-meson64` |
+| `prebuilt/6.18.64-meson64/` | Modul siap pakai untuk kernel `6.18.64-meson64` |
 | `src/uwe5631-aml/` | Source driver (referensi; GPLv2) |
 
 ## Flash & boot
