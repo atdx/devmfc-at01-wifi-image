@@ -390,13 +390,21 @@ with open(p, 'r', encoding='utf-8', newline='') as f:
 if re.search(r'^box=at01[ \t]*\r?$', s, re.M):
     print("    boot.config sudah box=at01")
 else:
-    m = re.search(r'^box=s905x4_generic[ \t]*\r?$', s, re.M)
-    if not m:
-        raise SystemExit('ERROR: baris aktif box=s905x4_generic tidak ditemukan di boot.config')
-    s = s[:m.start()] + '#box=s905x4_generic\nbox=at01' + s[m.end():]
+    m = re.search(r'^box=[^\s#][^\r\n]*', s, re.M)
+    if m:
+        # Ada baris box= aktif (mis. box=s905x4_generic): komentari lalu ganti box=at01.
+        old = m.group(0).rstrip('\r')
+        s = s[:m.start()] + '#' + old + '\nbox=at01' + s[m.end():]
+        print("    boot.config: %s -> box=at01" % old)
+    else:
+        # Image resmi devmfc memakai auto-guess (tidak ada baris box= aktif).
+        k = re.search(r'^# Kernel version config[ \t]*\r?$', s, re.M)
+        if not k:
+            raise SystemExit('ERROR: marker "# Kernel version config" tidak ditemukan di boot.config')
+        s = s[:k.start()] + 'box=at01\n\n' + s[k.start():]
+        print("    boot.config: box=at01 ditambahkan (sebelumnya auto-guess)")
     with open(p, 'w', encoding='utf-8', newline='') as f:
         f.write(s)
-    print("    boot.config: box=s905x4_generic -> box=at01")
 PY
 
 [ -f "$BOOTFS_DIR/dtb-$KREL/amlogic/$DTB_NAME" ] || {
