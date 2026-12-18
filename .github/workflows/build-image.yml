@@ -1,4 +1,4 @@
-name: Build devmfc Debian Trixie AT01 WiFi image
+name: Build devmfc Debian Trixie AT01 image (WiFi + IR + BT)
 
 on:
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            xz-utils e2fsprogs util-linux fdisk qemu-user-static \
+            xz-utils e2fsprogs util-linux fdisk dosfstools qemu-user-static \
             jq curl kmod ca-certificates
 
       - name: Build image
@@ -64,18 +64,27 @@ jobs:
           SIZE_BYTES: ${{ steps.build.outputs.SIZE_BYTES }}
         run: |
           {
-            echo "Image devmfc Debian Trixie + WiFi Unisoc UWE5621 untuk Advan AT01 / Akari AX810."
+            echo "Image devmfc Debian Trixie + WiFi + IR remote + Bluetooth Unisoc UWE5621 untuk Advan AT01 / Akari AX810."
             echo
             echo "- Basis: official devmfc release $DEVMFC_TAG ($SOURCE_IMAGE)"
             echo "- Kernel: $KREL"
-            echo "- Ditambahkan ke rootfs: driver uwe5621_bsp_sdio.ko + sprdwl_ng.ko, firmware unisoc/wcnmodem.bin, wifi_56630001_3ant.ini, /etc/modules-load.d/wifi-uwe5621.conf"
+            echo "- WiFi: driver uwe5621_bsp_sdio.ko + sprdwl_ng.ko, firmware unisoc/wcnmodem.bin, wifi_56630001_3ant.ini, /etc/modules-load.d/wifi-uwe5621.conf"
+            echo "- Bluetooth: modul sprdbt_tty.ko (vendor init PSKEY/RF di kernel), firmware unisoc/bt_configure_pskey.ini (feature_set Park bit off, 0xFE) + bt_configure_rf.ini, /etc/modules-load.d/bt-sprdbt.conf, unit btattach-at01.service (rfkill unblock + btattach -B /dev/ttyBT0 -P h4)"
+            echo "- IR remote: DTB kustom meson-sc2-ah212-generic-at01-ir.dtb, /boot/box-config/box-at01.config, /boot/boot.config box=at01, paket ir-keytable + keymap /etc/rc_keymaps/at01-remote.toml (remote B043 + LM-B02) + entri di /etc/rc_maps.cfg"
+            echo "- Partisi boot diubah: DTB kustom + box-at01.config + boot.config; backup tersedia sebagai boot.config.bak-at01 dan box-config/box-s905x4_generic.config.bak-at01"
             echo "- Tanpa auto-connect WiFi. Setelah boot, login root lalu jalankan /root/wifi-connect.sh untuk konek manual."
-            echo "- Partisi boot tidak diubah dari image resmi devmfc."
+            echo "- Bluetooth: jalankan bluetoothctl (power on, agent on, scan on, pair/connect) setelah boot."
             echo "- SHA256: $SHA256"
             echo "- Ukuran: $SIZE_BYTES bytes"
           } > release-notes.md
-          TITLE="devmfc Debian Trixie $DEVMFC_TAG - Advan AT01 WiFi image"
+          TITLE="devmfc Debian Trixie $DEVMFC_TAG - Advan AT01 WiFi + IR + BT image"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Hapus aset lama (mis. nama file image versi sebelumnya) supaya release tidak berisi file basi.
+            for old in $(gh release view "$TAG" --json assets --jq '.assets[].name' -R "$GITHUB_REPOSITORY"); do
+              if [ "$old" != "$IMAGE_NAME" ] && [ "$old" != "$IMAGE_NAME.sha256" ]; then
+                gh release delete-asset "$TAG" "$old" --yes -R "$GITHUB_REPOSITORY"
+              fi
+            done
             gh release upload "$TAG" "out/$IMAGE_NAME" "out/$IMAGE_NAME.sha256" --clobber -R "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md -R "$GITHUB_REPOSITORY"
           else

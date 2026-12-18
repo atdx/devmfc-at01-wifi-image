@@ -9,4 +9,6 @@
 # Binary artifacts
 *.ko binary
 *.bin binary
+*.dtb binary
+*.deb binary
 *.xz binary

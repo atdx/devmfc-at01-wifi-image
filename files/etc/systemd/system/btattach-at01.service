@@ -1,0 +1,16 @@
+[Unit]
+Description=Attach Unisoc UWE5621 Bluetooth (sprdbt_tty H4)
+Documentation=man:btattach(1)
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/modprobe sprdbt_tty
+ExecStartPre=/usr/sbin/rfkill unblock bluetooth
+ExecStart=/usr/bin/btattach -B /dev/ttyBT0 -P h4
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
